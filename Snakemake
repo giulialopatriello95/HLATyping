@@ -1,0 +1,58 @@
+import pandas as pd
+
+# Load sample sheet
+samples = pd.read_csv("samples.tsv", sep="\t")
+SAMPLES = samples.to_dict(orient="records")
+sample_dict = samples.set_index("sample").to_dict(orient="index")
+
+# Final output: result.tsv for each sample
+rule all:
+    input:
+#         expand("fastq/{sample}_R1.fastq",sample={"ESOCA61"}),
+#         expand("fastq/{sample}_R2.fastq",sample={"ESOCA61"})
+#        expand("results/{sample}_ok.tsv", sample=[s["sample"] for s in SAMPLES])
+        expand("results/{sample}_ok.tsv", sample=[s["sample"] for s in SAMPLES])
+
+
+# Extract paired-end FASTQs from BAM
+rule extract_fastq:
+    conda: "samtools.yaml"
+    input:
+        bam = lambda wildcards: sample_dict[wildcards.sample]["bam"],
+        bed= "hla.bed"
+    output:
+#        r1 = "fastq/{sample}_R1.fastq",
+#        r2 = "fastq/{sample}_R2.fastq",
+#        inter="fastq/{sample}_inter.fastq",
+#        singleton="fastq/{sample}_singleton.fastq"
+        r1 = temp("fastq/{sample}_R1.fastq"),
+        r2 = temp("fastq/{sample}_R2.fastq")
+    threads: 8
+    shell:
+        """
+        mkdir -p fastq
+        samtools view -@ {threads} -h -F 1024 -L {input.bed} {input.bam} | \
+        samtools fastq -@ {threads} -1 {output.r1} -2 {output.r2} -n
+        """
+
+# Run OptiType using extracted FASTQs
+rule run_optitype:
+    conda: "otype.yaml"
+    resources:
+        mem_mb=64000
+    input:
+        r1 = rules.extract_fastq.output.r1,
+        r2 = rules.extract_fastq.output.r2
+    output:
+        tsv = "results/{sample}_ok.tsv",
+        tmpdir = directory("tmp/{sample}")
+    params:
+        outdir = "results/{sample}"
+    shell:
+        """
+        mkdir -p {params.outdir} {output.tmpdir}
+        export TMPDIR=$(realpath {output.tmpdir})
+        OptiTypePipeline.py -i {input.r1} {input.r2} -o {params.outdir} -d --verbose --enumerate 2
+        touch {output.tsv}
+        """
+
