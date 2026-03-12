@@ -1,0 +1,47 @@
+import pandas as pd
+import os
+
+# Load samples from TSV
+samples = pd.read_csv("samples.tsv", sep="\t")
+SAMPLES = samples.to_dict(orient="records")
+
+# Final output: result.tsv for each sample
+rule all:
+    input:
+        expand("results/{sample}/result.tsv", sample=[s["sample"] for s in SAMPLES])
+
+# Extract paired-end FASTQs from BAM
+rule extract_fastq:
+    conda: "samtools.yaml"
+    input:
+        bam = lambda wildcards: samples.set_index("sample").loc[wildcards.sample, "bam"]
+    output:
+        r1 = temp("fastq/{sample}_R1.fastq"),
+        r2 = temp("fastq/{sample}_R2.fastq")
+    threads:8
+    shell:
+        """
+        mkdir -p fastq
+        samtools view -@ {threads} -h -F 3328 {input.bam} | \
+        samtools fastq -@ {threads} -1 {output.r1} -2 {output.r2} -0 /dev/null -s /dev/null -n {input.bam}
+        """
+
+# Run OptiType using extracted FASTQs
+rule run_optitype:
+    conda: "otype.yaml"
+    input:
+        r1 = rules.extract_fastq.output.r1,
+        r2 = rules.extract_fastq.output.r2
+    output:
+        tsv = "results/{sample}/result.tsv",
+        tmpdir = "tmp/{sample}"
+    params:
+        outdir = "results/{sample}",
+        tmpdir = "tmp/{sample}"
+    shell:
+        """
+        mkdir -p {params.outdir} {params.tmpdir}
+        export TMPDIR=$(realpath {params.tmpdir})
+        OptiTypePipeline.py -i {input.r1} {input.r2} -o {params.outdir} -d --verbose --enumerate 3
+        """
+
